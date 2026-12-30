@@ -42,6 +42,7 @@ def send_invitation(tenant_id: UUID | None, payload: dict[str, str]) -> None:
             tenant.status not in USABLE_STATUSES
             or invitation is None
             or invitation.status != "pending"
+            or invitation.by_hand  # Changed since. An email would end the temporary password
             or invitation.expires_at <= db.execute(select(func.now())).scalar_one()
         ):
             log.info("invitation_skipped")
@@ -89,6 +90,7 @@ def renew_owner_invitation(tenant_id: UUID | None, _: dict[str, str]) -> None:
         invitation.email = tenant.contact_email
         invitation.status = "pending"
         invitation.token_hash = invitation.sent_at = None
+        invitation.by_hand = False
         invitation.expires_at = func.now() + timedelta(hours=get_settings().invitation_ttl_hours)
         publish(db, "invitation.send", tenant_id, invitation_id=invitation.id)
 

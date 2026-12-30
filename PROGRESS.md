@@ -23,10 +23,10 @@ Run on 2026-12-29 for Phase 9, on a 2-core Ubuntu 24.04 machine. The first three
 
 | Check | Command | Result |
 |---|---|---|
-| Backend tests | `make test` | 722 passed, 94% coverage |
+| Backend tests | `make test` | 729 passed |
 | Frontend unit tests | `make test` | 69 passed |
 | Lint, types, migration drift | `make lint`, `alembic check` | Clean |
-| Browser tests against the containers | `make e2e` | 45 passed, 3 skipped (tests meant for only one of the two screen sizes). Chromium only. Includes accessibility checks of all new pages |
+| Browser tests against the containers | `make e2e` | 46 passed, 3 skipped (tests meant for only one of the two screen sizes). Chromium only. Includes accessibility checks of all new pages |
 | Backup in two places, trial restore from both, wrong password, damaged file, first place lost, back to a moment | `make test-backup` | All passed, on a small database of its own |
 | Releases: first, with a change of the database, one that does not start, going back, refusals | `make test-release` | All 5 passed, with real signatures and TLS |
 | Server set up with Ansible, on a throwaway Ubuntu 24.04 | manual | Second run changes nothing. Three releases over SSH with the restricted key, one way back, a restart of the server |

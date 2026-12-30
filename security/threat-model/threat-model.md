@@ -226,6 +226,7 @@ The adversarial cases are listed in [`security/ai-evals`](../ai-evals/README.md)
 | T-168 | Somebody signs in to the server | Keys only, no root, addresses limited, fail2ban, updates by themselves | Done on a throwaway server. **Residual**: people with sudo can do everything |
 | T-169 | Whoever writes to `main` releases to everyone | Protected branch, person who approves production | Settings on GitHub, **not made yet** |
 | T-170 | The scan or the load test hits production | Scan starts with a fictional account that production does not have; sessions refuse production; runbooks | Done. `data.sql` relies on the person |
+| T-172 | Whoever adds a person by hand joins in their place, or claims the address of somebody else | Trail of who made the password; a reset by email gives the account back without the second factor of the other | Done `test_invitations.py`. **Residual**: an owner can act as two people |
 | T-171 | The only server is lost | Second place for backups, new server from Ansible | Restore done. **Residual**: no second server, hours without service |
 
 ## 12. Assumptions

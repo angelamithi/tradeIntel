@@ -1768,6 +1768,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/invitations/by-hand": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Person
+         * @description Add a person without an email. They sign in with the temporary password and choose their own.
+         */
+        post: operations["invitations_add_person"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invitations/{invitation_id}/resend": {
         parameters: {
             query?: never;
@@ -1796,6 +1816,23 @@ export interface paths {
         put?: never;
         /** Revoke Invitation */
         post: operations["invitations_revoke_invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invitations/{invitation_id}/temporary-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** New Temporary Password */
+        post: operations["invitations_new_temporary_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8667,6 +8704,8 @@ export interface components {
         };
         /** InvitationOut */
         InvitationOut: {
+            /** By Hand */
+            by_hand: boolean;
             /**
              * Created At
              * Format: date-time
@@ -9256,7 +9295,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "authenticated" | "mfa_required";
+            status: "authenticated" | "mfa_required" | "join";
             tokens?: components["schemas"]["TokensOut"] | null;
         };
         /** LookupOut */
@@ -14051,6 +14090,15 @@ export interface components {
             /** Tax */
             tax: string;
         };
+        /**
+         * TemporaryPasswordOut
+         * @description The only time that the temporary password is shown. It is not stored.
+         */
+        TemporaryPasswordOut: {
+            invitation: components["schemas"]["InvitationOut"];
+            /** Temporary Password */
+            temporary_password: string;
+        };
         /** TenantCreate */
         TenantCreate: {
             /**
@@ -18527,6 +18575,39 @@ export interface operations {
             };
         };
     };
+    invitations_add_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvitationIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemporaryPasswordOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     invitations_resend_invitation: {
         parameters: {
             query?: never;
@@ -18575,6 +18656,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    invitations_new_temporary_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invitation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemporaryPasswordOut"];
+                };
             };
             /** @description Validation Error */
             422: {

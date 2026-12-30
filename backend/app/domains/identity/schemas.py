@@ -48,7 +48,8 @@ class TokensOut(BaseModel):
 
 
 class LoginOut(BaseModel):
-    status: Literal["authenticated", "mfa_required"]
+    # join: a temporary password. It is the token for /auth/invitations/inspect and /accept.
+    status: Literal["authenticated", "mfa_required", "join"]
     mfa_token: str | None = None
     tokens: TokensOut | None = None
 

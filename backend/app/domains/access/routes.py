@@ -30,6 +30,7 @@ from app.domains.access.schemas import (
     RoleIn,
     RoleOut,
     RolePut,
+    TemporaryPasswordOut,
 )
 from app.domains.identity.models import User
 from app.security.authz import TenantContext
@@ -220,6 +221,7 @@ def _invitation(inv: Invitation, roles: dict[UUID, list[AssignmentOut]]) -> Invi
     return InvitationOut.model_validate(
         {
             "id": inv.id,
+            "by_hand": inv.by_hand,
             "email": inv.email,
             "status": "expired" if expired else inv.status,
             "roles": roles.get(inv.id, []),
@@ -266,6 +268,29 @@ def create_invitation(
         model=InvitationOut,
         action=action,
     )
+
+
+def _temporary(ctx: TenantContext, made: tuple[Invitation, str]) -> TemporaryPasswordOut:
+    inv, password = made
+    roles = service.assignments_for(ctx, InvitationRole, [inv.id])
+    return TemporaryPasswordOut(invitation=_invitation(inv, roles), temporary_password=password)
+
+
+# Without an Idempotency-Key: the answer would have to be stored, and with it the password. A second try is
+# refused because the first one exists, and then a new password can be made.
+@router.post("/invitations/by-hand", status_code=201, tags=["invitations"])
+def add_person(
+    body: InvitationIn, ctx: Annotated[TenantContext, require("invitation:create")]
+) -> TemporaryPasswordOut:
+    """Add a person without an email. They sign in with the temporary password and choose their own."""
+    return _temporary(ctx, service.add_person(ctx, body))
+
+
+@router.post("/invitations/{invitation_id}/temporary-password", tags=["invitations"])
+def new_temporary_password(
+    invitation_id: UUID, ctx: Annotated[TenantContext, require("invitation:create")]
+) -> TemporaryPasswordOut:
+    return _temporary(ctx, service.new_temporary_password(ctx, invitation_id))
 
 
 @router.post("/invitations/{invitation_id}/resend", tags=["invitations"])

@@ -46,6 +46,15 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+# Without letters and digits that look alike. 31 signs in 20 places are 99 bits.
+_READABLE = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def new_temporary_password() -> str:
+    """Random enough to be stored like a token, and possible to type from a phone."""
+    return "-".join("".join(secrets.choice(_READABLE) for _ in range(4)) for _ in range(5))
+
+
 def sha256(value: str) -> str:
     """Hash a high-entropy random token for storage. Never use this for passwords."""
     return hashlib.sha256(value.encode()).hexdigest()

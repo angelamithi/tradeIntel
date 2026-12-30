@@ -122,7 +122,9 @@ class Invitation(UuidPk, Timestamps, Base):
     tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"))
     email: Mapped[str]
     status: Mapped[str]
-    # Null until the worker creates the link. The raw token exists only in the email (ADR-0008).
+    # Null until the worker creates the link. The raw token exists only in the email (ADR-0008), or with `by_hand`
+    # only on the screen of whoever added the person, who passes it on as a temporary password (ADR-0037).
+    by_hand: Mapped[bool] = mapped_column(server_default="false", default=False)
     token_hash: Mapped[str | None] = mapped_column(unique=True)
     sent_at: Mapped[datetime | None] = mapped_column(TZ)
     expires_at: Mapped[datetime] = mapped_column(TZ)

@@ -41,10 +41,15 @@ export default function LoginPage() {
 }
 
 function PasswordStep({ onDone, onMfa }: { onDone: () => Promise<void>; onMfa: (token: string) => void }) {
+  const navigate = useNavigate();
   const form = useForm({ resolver: zodResolver(schema), defaultValues: { email: "", password: "" } });
   const login = useMutation({
     mutationFn: (body: z.output<typeof schema>) => call(api.POST("/api/v1/auth/login", { body })),
-    onSuccess: (r) => (r.status === "mfa_required" && r.mfa_token ? onMfa(r.mfa_token) : onDone()),
+    onSuccess: (r, { password }) => {
+      // A temporary password works once, to choose a real one. The join page reads it like the token of a link.
+      if (r.status === "join") return navigate(`/accept-invitation#token=${password}`);
+      return r.status === "mfa_required" && r.mfa_token ? onMfa(r.mfa_token) : onDone();
+    },
   });
   return (
     <PlainLayout title="Sign in">

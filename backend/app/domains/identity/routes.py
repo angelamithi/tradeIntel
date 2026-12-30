@@ -102,6 +102,8 @@ def _web_origin(request: Request) -> ClientType:
 @router.post("/login")
 def login(body: LoginIn, request: Request, response: Response, db: AuthDb) -> LoginOut:
     client = _web_origin(request)
+    if service.is_temporary_password(body.email, body.password):
+        return LoginOut(status="join")
     user = service.check_password(db, body.email, body.password)
     if user.mfa_enabled:
         return LoginOut(status="mfa_required", mfa_token=service.start_mfa_challenge(user, client))

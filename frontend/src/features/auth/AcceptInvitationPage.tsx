@@ -74,7 +74,7 @@ function CreateAccount({ token, invitation }: { token: string; invitation: Invit
         <Field label="Your name" error={errors.full_name?.message}>
           <Input autoComplete="name" autoFocus {...form.register("full_name")} />
         </Field>
-        <Field label="Password" hint={PASSWORD_HINT} error={errors.password?.message}>
+        <Field label="Choose a password" hint={PASSWORD_HINT} error={errors.password?.message}>
           <Input type="password" autoComplete="new-password" {...form.register("password")} />
         </Field>
         {!errors.password && !errors.full_name && <FormError error={accept.error} />}
@@ -109,11 +109,17 @@ function JoinWithAccount({
     return (
       <PlainLayout title={`Join ${invitation.tenant_name}`} intro={<Intro invitation={invitation} />}>
         <p className="mb-5">
-          {signedInAs ? `You are signed in as ${signedInAs}. Sign out first, then sign` : "Sign"} in as{" "}
-          {invitation.email} and open the link from the email again.
+          {signedInAs
+            ? `You are signed in as ${signedInAs}. Sign out first, then come back the same way.`
+            : `${invitation.email} already has an account. Sign in with your own password to join.`}
         </p>
         <Button asChild>
-          <Link to={signedInAs ? "/account" : "/login"}>{signedInAs ? "Go to your account" : "Sign in"}</Link>
+          <Link
+            to={signedInAs ? "/account" : "/login"}
+            state={signedInAs ? undefined : { from: `/accept-invitation#token=${token}` }}
+          >
+            {signedInAs ? "Go to your account" : "Sign in"}
+          </Link>
         </Button>
       </PlainLayout>
     );

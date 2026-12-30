@@ -7745,6 +7745,10 @@
       },
       "InvitationOut": {
         "properties": {
+          "by_hand": {
+            "title": "By Hand",
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -7795,6 +7799,7 @@
           }
         },
         "required": [
+          "by_hand",
           "id",
           "email",
           "status",
@@ -9202,7 +9207,8 @@
           "status": {
             "enum": [
               "authenticated",
-              "mfa_required"
+              "mfa_required",
+              "join"
             ],
             "title": "Status",
             "type": "string"
@@ -22503,6 +22509,24 @@
         "title": "TaxRow",
         "type": "object"
       },
+      "TemporaryPasswordOut": {
+        "description": "The only time that the temporary password is shown. It is not stored.",
+        "properties": {
+          "invitation": {
+            "$ref": "#/components/schemas/InvitationOut"
+          },
+          "temporary_password": {
+            "title": "Temporary Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitation",
+          "temporary_password"
+        ],
+        "title": "TemporaryPasswordOut",
+        "type": "object"
+      },
       "TenantCreate": {
         "properties": {
           "base_currency": {
@@ -30156,6 +30180,48 @@
         ]
       }
     },
+    "/api/v1/invitations/by-hand": {
+      "post": {
+        "description": "Add a person without an email. They sign in with the temporary password and choose their own.",
+        "operationId": "invitations_add_person",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemporaryPasswordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Person",
+        "tags": [
+          "invitations"
+        ]
+      }
+    },
     "/api/v1/invitations/{invitation_id}/resend": {
       "post": {
         "operationId": "invitations_resend_invitation",
@@ -30230,6 +30296,49 @@
           }
         },
         "summary": "Revoke Invitation",
+        "tags": [
+          "invitations"
+        ]
+      }
+    },
+    "/api/v1/invitations/{invitation_id}/temporary-password": {
+      "post": {
+        "operationId": "invitations_new_temporary_password",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Invitation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemporaryPasswordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "New Temporary Password",
         "tags": [
           "invitations"
         ]

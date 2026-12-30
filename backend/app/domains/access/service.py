@@ -23,6 +23,7 @@ from app.domains.audit import service as audit
 from app.domains.identity.models import User
 from app.domains.tenancy import service as tenancy
 from app.domains.tenancy.models import Branch
+from app.security import crypto
 from app.security.authz import TenantContext, compute_grants
 from app.security.permissions import ALL_CODES, OWNER
 
@@ -352,7 +353,8 @@ def _expiry() -> datetime:
     return datetime.now(UTC) + timedelta(hours=get_settings().invitation_ttl_hours)
 
 
-def create_invitation(ctx: TenantContext, body: InvitationIn) -> Invitation:
+def create_invitation(ctx: TenantContext, body: InvitationIn, *, by_hand: bool = False) -> Invitation:
+    """`by_hand`: nothing is sent. The caller sets a temporary password in the same transaction."""
     ctx.lock_access()
     _validate_assignments(ctx, body.roles)
     member = (
@@ -387,6 +389,7 @@ def create_invitation(ctx: TenantContext, body: InvitationIn) -> Invitation:
         email=body.email,
         status="pending",
         expires_at=_expiry(),
+        by_hand=by_hand,
         invited_by_user_id=ctx.user_id,
     )
     ctx.db.add(invitation)
@@ -397,14 +400,15 @@ def create_invitation(ctx: TenantContext, body: InvitationIn) -> Invitation:
     )
     ctx.db.flush()
     ctx.db.refresh(invitation)
-    publish(ctx.db, "invitation.send", ctx.tenant_id, invitation_id=invitation.id)
+    if not by_hand:
+        publish(ctx.db, "invitation.send", ctx.tenant_id, invitation_id=invitation.id)
     audit.record(
         ctx.db,
         ctx.tenant_id,
         ctx.user_id,
         "invitation.created",
         target=("invitation", invitation.id),
-        changes={"roles": _describe(body.roles)},
+        changes={"roles": _describe(body.roles), "by_hand": by_hand},
     )
     return invitation
 
@@ -422,8 +426,36 @@ def _pending_invitation(ctx: TenantContext, invitation_id: UUID) -> Invitation:
     return invitation
 
 
-def resend_invitation(ctx: TenantContext, invitation_id: UUID) -> Invitation:
+def add_person(ctx: TenantContext, body: InvitationIn) -> tuple[Invitation, str]:
+    """An account appears only when the person signs in and chooses a password, so nobody else ever knows it."""
+    invitation = create_invitation(ctx, body, by_hand=True)
+    return invitation, _temporary_password(ctx, invitation)
+
+
+def _temporary_password(ctx: TenantContext, invitation: Invitation) -> str:
+    password = crypto.new_temporary_password()
+    invitation.token_hash, invitation.by_hand = crypto.sha256(password), True
+    invitation.sent_at, invitation.expires_at = None, _expiry()
+    audit.record(
+        ctx.db,
+        ctx.tenant_id,
+        ctx.user_id,
+        "invitation.temporary_password",
+        target=("invitation", invitation.id),
+    )
+    ctx.db.flush()
+    return password
+
+
+def new_temporary_password(ctx: TenantContext, invitation_id: UUID) -> tuple[Invitation, str]:
+    """Also for an invitation whose email did not arrive. What was sent before stops working."""
     ctx.lock_access()
+    invitation = _offer_again(ctx, invitation_id)
+    return invitation, _temporary_password(ctx, invitation)
+
+
+def _offer_again(ctx: TenantContext, invitation_id: UUID) -> Invitation:
+    """The pending invitation, if this person may still offer its roles."""
     invitation = _pending_invitation(ctx, invitation_id)
     offered = [
         RoleAssignment(
@@ -436,7 +468,14 @@ def resend_invitation(ctx: TenantContext, invitation_id: UUID) -> Invitation:
         ).scalars()
     ]
     _validate_assignments(ctx, offered)
+    return invitation
+
+
+def resend_invitation(ctx: TenantContext, invitation_id: UUID) -> Invitation:
+    ctx.lock_access()
+    invitation = _offer_again(ctx, invitation_id)
     invitation.token_hash, invitation.sent_at, invitation.expires_at = None, None, _expiry()
+    invitation.by_hand = False
     publish(ctx.db, "invitation.send", ctx.tenant_id, invitation_id=invitation.id)
     audit.record(
         ctx.db, ctx.tenant_id, ctx.user_id, "invitation.resent", target=("invitation", invitation.id)

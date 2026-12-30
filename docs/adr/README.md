@@ -36,5 +36,6 @@
 - [ADR-0034: Backups with pgBackRest, proved every week](0034-backups.md)
 - [ADR-0035: One Redis user for each purpose](0035-redis-users.md)
 - [ADR-0036: Signed releases that take themselves back](0036-releases.md)
+- [ADR-0037: Add people without an email](0037-people-by-hand.md)
 
 Add a new ADR for any change to the stack, isolation model, accounting policy or trust planes. Never rewrite an accepted one; supersede it.

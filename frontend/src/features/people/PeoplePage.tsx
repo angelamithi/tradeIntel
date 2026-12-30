@@ -2,7 +2,7 @@ import { useSearchParams } from "react-router";
 import { PageHeader } from "@/components/ui/page";
 import { cn } from "@/components/utils";
 import { useCan } from "@/security/session";
-import { InvitationsPanel, InviteButton } from "./Invitations";
+import { AddPeople, InvitationsPanel } from "./Invitations";
 import { MembersPanel } from "./Members";
 
 export default function PeoplePage() {
@@ -19,7 +19,7 @@ export default function PeoplePage() {
       <PageHeader
         title="People"
         description="Who can work in this organisation, and what they can do."
-        action={can("invitation:create") && can("role:read_all") && <InviteButton />}
+        action={can("invitation:create") && can("role:read_all") && <AddPeople />}
       />
       {tabs.length > 1 && (
         <nav aria-label="People" className="mb-5 flex gap-6 border-b">

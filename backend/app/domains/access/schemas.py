@@ -86,6 +86,7 @@ class InvitationIn(BaseModel):
 
 
 class InvitationOut(BaseModel):
+    by_hand: bool
     id: UUID
     email: str
     status: Literal["pending", "accepted", "revoked", "expired"]
@@ -93,3 +94,10 @@ class InvitationOut(BaseModel):
     sent_at: datetime | None
     expires_at: datetime
     created_at: datetime
+
+
+class TemporaryPasswordOut(BaseModel):
+    """The only time that the temporary password is shown. It is not stored."""
+
+    invitation: InvitationOut
+    temporary_password: str

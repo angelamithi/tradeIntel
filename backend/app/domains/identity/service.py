@@ -1,6 +1,7 @@
 """Sign-in, sessions, MFA, password reset and invitation acceptance. Runs in the identity plane (ti_auth)."""
 
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core import redis
 from app.core.config import get_settings
 from app.core.context import client_ip
-from app.core.db import set_context
+from app.core.db import set_context, uow
 from app.core.errors import (
     Conflict,
     NotFound,
@@ -88,6 +89,22 @@ def _reserve_attempt(*keys: tuple[str, int]) -> None:
             raise TooManyRequests(
                 "Too many attempts. Try again later", headers={"Retry-After": str(THROTTLE_WINDOW)}
             )
+
+
+_TEMPORARY = re.compile(r"[a-z0-9]{4}(-[a-z0-9]{4}){4}")
+
+
+def is_temporary_password(email: str, password: str) -> bool:
+    """Whether somebody was added by hand with this address and temporary password, and has not joined yet."""
+    if not _TEMPORARY.fullmatch(password):
+        return False
+    _reserve_attempt(*_login_keys(email))
+    with uow("auth", invitation_hash=invitation_hash(password)) as db:
+        try:
+            invitation, _ = _find_invitation(db, password)
+        except NotFound:
+            return False
+        return invitation.by_hand and invitation.email == email
 
 
 def check_password(db: Session, email: str, password: str) -> User:
@@ -392,6 +409,12 @@ def reset_password(db: Session, token: str, new_password: str) -> None:
     row.used_at = _now()
     user = db.get_one(User, row.user_id)
     user.password_hash = crypto.hash_password(new_password)
+    if user.email_verified_at is None:
+        # The account was made without proof that the address is theirs. This link is the proof, so whoever set up
+        # the second factor before may have been somebody else.
+        user.email_verified_at, user.mfa_enabled = _now(), False
+        db.execute(delete(UserMfa).where(UserMfa.user_id == user.id))
+        db.execute(delete(MfaRecoveryCode).where(MfaRecoveryCode.user_id == user.id))
     revoke_sessions(db, user.id, reason="password_reset")
     audit.record_identity(db, user.id, "password.reset")
 
@@ -533,13 +556,13 @@ def accept_invitation(db: Session, body: InvitationAcceptIn, principal: Principa
     else:
         if not body.full_name or not body.password:
             raise Unprocessable("Name and password are required", code="account_details_required")
-        # The link was sent to this address, so holding it proves control of the mailbox.
+        # A link that was sent to this address proves control of the mailbox. A temporary password does not.
         user = User(
             id=uuid4(),
             email=invitation.email,
             full_name=body.full_name,
             password_hash=crypto.hash_password(body.password),
-            email_verified_at=_now(),
+            email_verified_at=None if invitation.by_hand else _now(),
         )
         db.add(user)
         db.flush()
