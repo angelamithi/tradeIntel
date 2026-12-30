@@ -1,0 +1,139 @@
+#!/bin/bash
+# Installs a release on this server, or goes back to the one before.
+#   ti-release deploy     reads the release from standard input, one IMAGE=reference@sha256:... per line
+#   ti-release rollback   the release before this one. The database keeps its newer structure (docs/runbooks/release.md)
+#   ti-release status
+# The account of the deployment can run this and nothing else. What it sends is a list of digests; each image must be
+# signed by our workflow, so a stolen deployment key can install old releases at worst.
+set -euo pipefail
+home="${TI_HOME:-/var/lib/tradeintel}"
+conf="${TI_CONF:-/etc/tradeintel}"
+export TI_HOME="$home" TI_CONF="$conf"
+log="$home/releases.log"
+names="BACKEND_IMAGE WEB_IMAGE PGBOUNCER_IMAGE POSTGRES_IMAGE DEPLOY_IMAGE"
+cd "$home"
+
+say() { echo "$(date -u +%FT%TZ) $*"; }
+note() { echo "$(date -u +%FT%TZ) $1 $2 $(whoami)" >>"$log"; }
+compose() { # release, arguments. Which optional parts run is COMPOSE_PROFILES in tradeintel.env
+  local at="$home/releases/$1"; shift
+  docker compose --project-name tradeintel --project-directory "$at" --env-file "$conf/tradeintel.env" --env-file "$at/images.env" \
+    -f "$at/compose.yaml" -f "$at/compose.server.yaml" "$@"
+}
+
+read_release() { # to a file; anything unexpected ends it
+  local line name image
+  : >"$1"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    [[ "$line" =~ ^(RELEASE)=([0-9a-f]{7,40})$ ]] && { echo "$line" >>"$1"; continue; }
+    [[ "$line" =~ ^([A-Z]+_IMAGE)=([a-z0-9.:/_-]+@sha256:[0-9a-f]{64})$ ]] || { say "not a release: ${line:0:80}" >&2; return 1; }
+    name="${BASH_REMATCH[1]}" image="${BASH_REMATCH[2]}"
+    [[ " $names " == *" $name "* ]] || { say "unknown image $name" >&2; return 1; }
+    [[ "$image" == "$(cat "$conf/registry")"/* ]] || { say "$name does not come from our registry" >&2; return 1; }
+    echo "$name=$image" >>"$1"
+  done
+  for name in RELEASE $names; do [ "$(grep -c "^$name=" "$1")" = 1 ] || { say "$name is missing or twice" >&2; return 1; }; done
+}
+
+# `set -e` does not count inside a condition, so each step says itself what happens when it fails.
+verify_and_fetch() { # release: signatures first, then the images, then the files
+  local id image args
+  mapfile -t args <"$conf/cosign.args" # Whose signature counts. One argument per line
+  [ "${#args[@]}" -gt 0 ] || { say "no signer is set in $conf/cosign.args" >&2; return 1; }
+  while IFS='=' read -r _ image; do
+    cosign verify "${args[@]}" "$image" >/dev/null 2>"$home/cosign.log" || { say "no valid signature: $image" >&2; tail -3 "$home/cosign.log" >&2; return 1; }
+    docker pull -q "$image" >/dev/null || { say "cannot fetch $image" >&2; return 1; }
+  done < <(grep _IMAGE= "$home/releases/$1/images.env")
+  image="$(sed -n 's/^DEPLOY_IMAGE=//p' "$home/releases/$1/images.env")"
+  id="$(docker create "$image" none)" || return 1
+  docker cp -q "$id:/srv/." "$home/releases/$1/" || return 1
+  docker rm "$id" >/dev/null
+  # Kept across releases, because it is not in the image
+  rm -rf "$home/releases/$1/infrastructure/observability/secrets"
+  ln -s "$conf/observability-secrets" "$home/releases/$1/infrastructure/observability/secrets" || return 1
+  [ -s "$home/releases/$1/compose.server.yaml" ]
+}
+
+start() { # release. The scheduler has no health check, so only the second line starts it: older Compose refuses to wait for it
+  compose "$1" up -d --remove-orphans --wait --wait-timeout "${TI_WAIT:-300}" api worker slow-worker ai-worker web || return 1
+  compose "$1" up -d --remove-orphans
+}
+
+smoke() { # What a visitor sees, through Nginx with TLS and the certificate of the public name
+  local name base code
+  name="$(sed -n 's/^WEB_SERVER_NAME=//p' "$conf/tradeintel.env")"
+  base=(curl -sS --noproxy "$name" --max-time 10 --resolve "$name:443:127.0.0.1")
+  [ ! -f "$conf/smoke-ca.pem" ] || base+=(--cacert "$conf/smoke-ca.pem")
+  code="$("${base[@]}" -o /dev/null -w '%{http_code}' "https://$name/health/ready")"
+  [ "$code" = 200 ] || { say "ready answered $code" >&2; return 1; }
+  "${base[@]}" "https://$name/" | grep -q '<div id="root">' || { say "the page is missing" >&2; return 1; }
+  code="$("${base[@]}" -o /dev/null -w '%{http_code}' "https://$name/api/v1/auth/me")"
+  [ "$code" = 401 ] || { say "the API answered $code instead of 401" >&2; return 1; }
+  # A worker took work after the start
+  local since; since="$(date -u +%s)"
+  for _ in $(seq 1 40); do
+    if [ "$(compose "$1" exec -T postgres psql -U postgres -d "$(db_name)" -Atc \
+      "SELECT count(*) FROM system_checks WHERE name = 'worker' AND ok_at > to_timestamp($since)")" = 1 ]; then return 0; fi
+    sleep 3
+  done
+  say "the worker does not report" >&2; return 1
+}
+db_name() { sed -n 's/^TI_DB_NAME=//p' "$conf/tradeintel.env" | grep . || echo tradeintel; }
+target() { if [ -L "$home/$1" ]; then basename "$(readlink "$home/$1")"; fi; } # Nothing before the first release
+current() { target current; }
+
+deploy() {
+  local tmp id before
+  tmp="$(mktemp)"; read_release "$tmp"
+  id="$(sed -n 's/^RELEASE=//p' "$tmp")"; before="$(current)"
+  if [ "$id" = "$before" ]; then say "$id is running already"; rm -f "$tmp"; return 0; fi
+  mkdir -p "$home/releases/$id"; mv "$tmp" "$home/releases/$id/images.env"; chmod 644 "$home/releases/$id/images.env"
+  say "checking signatures and fetching $id"
+  verify_and_fetch "$id" || { note failed-check "$id"; return 1; }
+  if [ -n "$before" ]; then
+    say "backup before the change"
+    compose "$before" exec -T backup ti-backup diff || { note failed-backup "$id"; say "no release without a backup" >&2; return 1; }
+  fi
+  say "structure of the database, then start"
+  if start "$id" && smoke "$id"; then
+    if [ -n "$before" ]; then ln -sfn "$home/releases/$before" "$home/previous"; fi
+    ln -sfn "$home/releases/$id" "$home/current"
+    note deployed "$id"; say "$id is running"; tidy
+    return 0
+  fi
+  note failed "$id"
+  compose "$id" logs --no-color --tail 200 >"$home/failed-$id.log" 2>&1 || true
+  say "$id does not work, see $home/failed-$id.log" >&2
+  if [ -n "$before" ]; then
+    say "going back to $before"
+    if MIGRATE_COMMAND=true start "$before" && smoke "$before"; then note returned "$before"; say "$before is running again" >&2
+    else note broken "$before"; say "$before does not start either: a person is needed" >&2; fi
+  fi
+  return 1
+}
+
+rollback() {
+  local to from
+  from="$(current)"; to="$(target previous)"
+  [ -n "$to" ] || { say "there is no release before this one" >&2; return 1; }
+  say "from $from back to $to"
+  if ! { MIGRATE_COMMAND=true start "$to" && smoke "$to"; }; then note broken "$to"; say "$to does not start: a person is needed" >&2; return 1; fi
+  ln -sfn "$home/releases/$to" "$home/current"; ln -sfn "$home/releases/$from" "$home/previous"
+  note rolled-back "$to"; say "$to is running"
+}
+
+tidy() { # Images of releases that are neither the current one nor the one before
+  find "$home/releases" -mindepth 1 -maxdepth 1 -mtime +90 ! -name "$(current)" ! -name "$(target previous | grep . || echo none)" -exec rm -r {} +
+  docker image prune -af --filter "until=2160h" >/dev/null || true
+}
+
+# From the deployment account only the words below arrive, in SSH_ORIGINAL_COMMAND
+command="${1:-${SSH_ORIGINAL_COMMAND:-}}"
+case "$command" in
+  deploy | rollback)
+    exec 9>"$home/lock"; flock -n 9 || { say "another release is under way" >&2; exit 1; }
+    "$command" ;;
+  status) echo "current: $(current)"; echo "previous: $(target previous)"; [ ! -f "$log" ] || tail -5 "$log"; [ -z "$(current)" ] || compose "$(current)" ps --format 'table {{.Service}}\t{{.Status}}' ;;
+  *) echo "usage: ti-release deploy|rollback|status" >&2; exit 2 ;;
+esac

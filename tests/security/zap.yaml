@@ -1,0 +1,36 @@
+# Attacks our own staging, or a local stack, as an owner who is signed in. Never point it at anything else, and never
+# at production: it writes and deletes. Runbook: docs/runbooks/security-scan.md
+env:
+  contexts:
+    - name: tradeintel
+      urls: ["${BASE_URL}"]
+      includePaths: ["${BASE_URL}.*"]
+      excludePaths: # These would end the scan itself, or send mail
+        - "${BASE_URL}/api/v1/auth/(logout|refresh|password|mfa|sessions|switch-tenant).*"
+        - "${BASE_URL}/api/v1/leaving/(close|exports).*"
+        - "${BASE_URL}/api/v1/memberships/.*/(suspend|remove).*"
+  parameters: { failOnError: true, failOnWarning: true, progressToStdout: true }
+jobs:
+  # The session comes from ZAP_AUTH_HEADER_VALUE. Without it every answer is 401 and the scan looks clean, so this
+  # stops the run when the first request is not signed in.
+  - type: requestor
+    requests: [{ url: "${BASE_URL}/api/v1/auth/me", method: GET, responseCode: 200 }]
+  - type: passiveScan-config
+    parameters: { maxAlertsPerRule: 10, scanOnlyInScope: true }
+  - type: openapi
+    parameters: { apiFile: "${ZAP_API_FILE}", targetUrl: "${BASE_URL}", context: tradeintel }
+  - type: spider
+    parameters: { context: tradeintel, url: "${BASE_URL}/", maxDuration: 1 }
+  - type: passiveScan-wait
+    parameters: { maxDuration: 5 }
+  - type: activeScan
+    parameters: { context: tradeintel, maxScanDurationInMins: 25, maxRuleDurationInMins: 10, threadPerHost: 4 }
+    policyDefinition: { defaultStrength: medium, defaultThreshold: medium }
+  # Still signed in? Otherwise the last part of the scan saw nothing but refusals
+  - type: requestor
+    requests: [{ url: "${BASE_URL}/api/v1/auth/me", method: GET, responseCode: 200 }]
+  # check.py decides about the findings
+  - type: report
+    parameters: { template: traditional-json, reportDir: "${ZAP_OUT}", reportFile: zap.json }
+  - type: report
+    parameters: { template: risk-confidence-html, reportDir: "${ZAP_OUT}", reportFile: zap.html }

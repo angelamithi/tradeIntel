@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# Written by Ansible. A table of its own: `flush ruleset` would also delete the rules of Docker.
+table inet tradeintel
+delete table inet tradeintel
+table inet tradeintel {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif lo accept
+    # Containers may ask the server for nothing but names
+    iifname { "docker0", "br-*" } udp dport 53 accept
+    iifname { "docker0", "br-*" } tcp dport 53 accept
+    icmp type echo-request limit rate 5/second accept
+    icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+    ip saddr { {{ ti_ssh_from | join(", ") }} } tcp dport 22 ct state new limit rate 30/minute accept
+    tcp dport { 80, 443 } accept
+  }
+  # What containers may reach outside: web and mail services. Not the metadata service of the provider, and no other
+  # machine in the private network. Runs before the rules of Docker.
+  chain containers {
+    type filter hook forward priority filter - 10; policy accept;
+    ct state established,related accept
+    iifname "br-*" oifname "br-*" accept
+    iifname { "docker0", "br-*" } ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop
+    iifname { "docker0", "br-*" } tcp dport { 53, 443, 465, 587 } accept
+    iifname { "docker0", "br-*" } udp dport 53 accept
+    iifname { "docker0", "br-*" } drop
+  }
+}

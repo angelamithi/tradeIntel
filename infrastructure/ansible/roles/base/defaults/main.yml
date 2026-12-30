@@ -1,0 +1,2 @@
+ti_ssh_from: ["0.0.0.0/0"]
+ti_reboot_at: "00:30" # UTC. Before the backup at 01:17

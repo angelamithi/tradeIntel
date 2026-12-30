@@ -1,0 +1,15 @@
+# Nobody hears an alert until secrets/webhook_url names a place that receives it (docs/runbooks/monitoring.md).
+route:
+  receiver: people
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    - { matchers: ['severity="critical"'], receiver: people, repeat_interval: 2h }
+receivers:
+  - name: people
+    webhook_configs: [{ url_file: /etc/alertmanager/secrets/webhook_url, send_resolved: true }]
+inhibit_rules:
+  # When the API is down, everything that it reports is missing too.
+  - { source_matchers: ["alertname=ApiDown"], target_matchers: ['severity="warning"'] }

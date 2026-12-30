@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@import "@fontsource-variable/archivo";
+
+@theme {
+  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --color-navy: #0b2540;
+  --color-navy-soft: #1b3a5c;
+  --color-ink: #13293d;
+  --color-muted: #51657a;
+  --color-line: #d3dde6;
+  --color-mist: #f3f7f9;
+  --color-teal: #0f766e;
+  --color-teal-dark: #0b5a54;
+  --color-teal-tint: #def1ef;
+  --color-amber: #8a5200;
+  --color-amber-tint: #fdf0d8;
+  --color-red: #b42318;
+  --color-red-tint: #fde8e6;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+  body {
+    @apply bg-white text-ink antialiased;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
+  }
+  .on-navy :focus-visible {
+    outline-color: #ffffff;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+}
+
+meter::-webkit-meter-bar {
+  height: 0.5rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: var(--color-line);
+}
+meter::-webkit-meter-optimum-value {
+  background: var(--color-teal);
+}
+meter::-webkit-meter-suboptimum-value {
+  background: var(--color-amber);
+}
+
+/* The organisation plate: a consignment tag. It answers the question that matters most on every screen,
+   which organisation am I acting in? */
+@utility tag-plate {
+  clip-path: polygon(14px 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px), 0 14px);
+  background: radial-gradient(circle at 15px 50%, var(--color-navy) 4px, transparent 4.5px) no-repeat, #ffffff;
+}

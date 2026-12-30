@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TradeIntel</string>
+    <string name="title_activity_main">TradeIntel</string>
+    <string name="package_name">example.tradeintel.app</string>
+    <string name="custom_url_scheme">example.tradeintel.app</string>
+</resources>

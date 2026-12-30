@@ -1,0 +1,104 @@
+# promtool test rules infrastructure/observability/alerts.test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    name: a healthy system is silent
+    input_series:
+      - { series: 'up{job="api", instance="api:8000"}', values: "1x90" }
+      - { series: 'ti_http_requests_total{status="200"}', values: "0+600x90" }
+      - { series: 'ti_http_requests_total{status="500"}', values: "0+1x90" }
+      - { series: 'ti_http_request_seconds_bucket{route="/api/v1/products", le="0.5"}', values: "0+600x90" }
+      - { series: 'ti_http_request_seconds_bucket{route="/api/v1/products", le="+Inf"}', values: "0+601x90" }
+      - { series: 'ti_check_late{name="worker"}', values: "0x90" }
+      - { series: 'ti_check_late{name="backup"}', values: "0x90" }
+      - { series: 'ti_queue_events{name="dead"}', values: "0x90" }
+      - { series: 'ti_queue_oldest_seconds{name="outbox"}', values: "3x90" }
+      - { series: 'ti_security_events_total{action="login.password"}', values: "0+1x90" }
+      - { series: 'ti_up{name="database"}', values: "1x90" }
+    promql_expr_test:
+      - expr: count(ALERTS) or vector(0)
+        eval_time: 90m
+        exp_samples: [{ labels: "{}", value: 0 }]
+  - interval: 1m
+    name: what users notice
+    input_series:
+      - { series: 'up{job="api", instance="api:8000"}', values: "1x10 0x10" }
+      - { series: 'ti_http_requests_total{status="200"}', values: "0+100x30" }
+      - { series: 'ti_http_requests_total{status="500"}', values: "0+10x30" }
+      - { series: 'ti_http_request_seconds_bucket{route="/api/v1/products", le="0.5"}', values: "0+80x30" }
+      - { series: 'ti_http_request_seconds_bucket{route="/api/v1/products", le="1"}', values: "0+100x30" }
+      - { series: 'ti_http_request_seconds_bucket{route="/api/v1/products", le="+Inf"}', values: "0+100x30" }
+      - { series: "ti_http_requests_shed_total", values: "0x25 3x5" }
+    alert_rule_test:
+      - { eval_time: 10m, alertname: ApiDown, exp_alerts: [] }
+      - eval_time: 13m
+        alertname: ApiDown
+        exp_alerts: [{ exp_labels: { severity: critical, job: api, instance: "api:8000" }, exp_annotations: { summary: "The API does not answer", runbook: "docs/runbooks/monitoring.md#apidown" } }]
+      - eval_time: 25m
+        alertname: ManyErrors
+        exp_alerts: [{ exp_labels: { severity: critical }, exp_annotations: { summary: "More than 2 % of requests fail", runbook: "docs/runbooks/monitoring.md#manyerrors" } }]
+      - eval_time: 29m
+        alertname: SlowAnswers
+        exp_alerts: [{ exp_labels: { severity: warning }, exp_annotations: { summary: "One in 20 requests takes longer than 500 ms", runbook: "docs/runbooks/monitoring.md#slowanswers" } }]
+      - eval_time: 27m
+        alertname: RequestsTurnedAway
+        exp_alerts: [{ exp_labels: { severity: warning }, exp_annotations: { summary: "The API was too busy and refused requests", runbook: "docs/runbooks/monitoring.md#requeststurnedaway" } }]
+  - interval: 1m
+    name: parts, backups and security
+    input_series:
+      - { series: 'ti_up{name="redis_state"}', values: "0x90" }
+      - { series: 'up{job="redis", instance="x"}', values: "0x90" }
+      - { series: 'ti_check_late{name="slow_worker"}', values: "1x90" }
+      - { series: 'ti_check_late{name="wal_archive"}', values: "1x90" }
+      - { series: 'ti_check_late{name="restore_test"}', values: "1x90" }
+      - { series: 'ti_queue_oldest_seconds{name="outbox"}', values: "0+60x90" }
+      - { series: 'ti_queue_events{name="dead"}', values: "2x90" }
+      - { series: 'ti_tasks_total{task="outbox.relay", state="FAILURE"}', values: "0+1x90" }
+      - { series: 'ti_security_events_total{action="login.password", code=""}', values: "0+20x90" }
+      - { series: 'ti_security_events_total{action="session.refresh_reuse", code=""}', values: "0x40 1x50" }
+      - { series: 'ti_security_events_total{action="access.denied", code="permission_denied"}', values: "0+30x90" }
+      - { series: 'ti_security_events_total{action="access.denied", code="exceeds_own_permissions"}', values: "0+1x90" }
+      - { series: 'ti_security_events_total{action="access.denied", code="not_a_member"}', values: "0+2x90" }
+      - { series: 'ti_ai_tokens{name="all"}', values: "0+50000x90" }
+      - { series: 'ti_security_events_total{action="document.blocked", code=""}', values: "0x40 1x50" }
+      - { series: 'ti_security_events_total{action="ai.tool_denied", code=""}', values: "0+2x90" }
+      - { series: 'node_filesystem_avail_bytes{mountpoint="/", fstype="ext4"}', values: "10x90" }
+      - { series: 'node_filesystem_size_bytes{mountpoint="/", fstype="ext4"}', values: "100x90" }
+      - { series: 'node_filesystem_readonly{mountpoint="/", fstype="ext4"}', values: "0x90" }
+      - { series: 'node_filesystem_avail_bytes{mountpoint="/snap", fstype="squashfs"}', values: "0x90" }
+      - { series: 'node_filesystem_size_bytes{mountpoint="/snap", fstype="squashfs"}', values: "100x90" }
+      - { series: 'node_filesystem_readonly{mountpoint="/snap", fstype="squashfs"}', values: "1x90" }
+      - { series: "node_memory_MemAvailable_bytes", values: "5x90" }
+      - { series: "node_memory_MemTotal_bytes", values: "100x90" }
+      - { series: 'pg_stat_activity_count{state="active"}', values: "90x90" }
+      - { series: "pg_settings_max_connections", values: "100x90" }
+      - { series: 'redis_memory_used_bytes{redis="state"}', values: "90x90" }
+      - { series: 'redis_memory_max_bytes{redis="state"}', values: "100x90" }
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 45m
+        exp_samples:
+          - { labels: '{alertname="AssistantCrossedALine"}', value: 1 }
+          - { labels: '{alertname="AssistantSpendsMuch"}', value: 1 }
+          - { labels: '{alertname="BackupLate"}', value: 1 }
+          - { labels: '{alertname="DiskFull"}', value: 1 }
+          - { labels: '{alertname="EventGivenUp"}', value: 1 }
+          - { labels: '{alertname="HarmfulFile"}', value: 1 }
+          - { labels: '{alertname="ManyConnections"}', value: 1 }
+          - { labels: '{alertname="ManyFailedSignIns"}', value: 1 }
+          - { labels: '{alertname="ManyRefusals"}', value: 1 }
+          - { labels: '{alertname="MemoryShort"}', value: 1 }
+          - { labels: '{alertname="Outsiders"}', value: 1 }
+          - { labels: '{alertname="PartDown"}', value: 1 }
+          - { labels: '{alertname="QueueStuck"}', value: 1 }
+          - { labels: '{alertname="ReachingForRights"}', value: 1 }
+          - { labels: '{alertname="StateRedisFull"}', value: 1 }
+          - { labels: '{alertname="StolenSession"}', value: 1 }
+          - { labels: '{alertname="TargetDown"}', value: 1 }
+          - { labels: '{alertname="TasksFail"}', value: 1 }
+          - { labels: '{alertname="WorkerSilent"}', value: 1 }
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: RestoreNotTested
+        exp_alerts: [{ exp_labels: { severity: warning, name: restore_test }, exp_annotations: { summary: "No restore was tried for 35 days", runbook: "docs/runbooks/backup-and-restore.md#drill" } }]

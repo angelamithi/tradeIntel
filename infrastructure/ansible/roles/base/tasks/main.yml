@@ -1,0 +1,93 @@
+- name: Security updates and the few programs that are needed
+  ansible.builtin.apt:
+    name: [unattended-upgrades, nftables, fail2ban, chrony, curl, ca-certificates, openssh-server, sudo]
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+
+- name: Security updates install themselves
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52tradeintel
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ ti_reboot_at }}";
+
+- name: Time of the server is UTC
+  ansible.builtin.file: { src: /usr/share/zoneinfo/Etc/UTC, dest: /etc/localtime, state: link, force: true }
+
+- name: People with their own accounts
+  ansible.builtin.user: { name: "{{ item.name }}", groups: [sudo], append: true, shell: /bin/bash, password_lock: true }
+  loop: "{{ ti_admin_users }}"
+  loop_control: { label: "{{ item.name }}" }
+
+- name: Folders for their keys
+  ansible.builtin.file: { path: "/home/{{ item.name }}/.ssh", state: directory, owner: "{{ item.name }}", group: "{{ item.name }}", mode: "0700" }
+  loop: "{{ ti_admin_users }}"
+  loop_control: { label: "{{ item.name }}" }
+
+- name: Their keys, and no others
+  ansible.builtin.copy:
+    dest: "/home/{{ item.name }}/.ssh/authorized_keys"
+    content: "{{ item.key }}\n"
+    owner: "{{ item.name }}"
+    group: "{{ item.name }}"
+    mode: "0600"
+  loop: "{{ ti_admin_users }}"
+  loop_control: { label: "{{ item.name }}" }
+
+- name: They have no password, so sudo asks for none
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/50-admins
+    mode: "0440"
+    validate: visudo -cf %s
+    content: |
+      {% for u in ti_admin_users %}
+      {{ u.name }} ALL=(ALL) NOPASSWD:ALL
+      {% endfor %}
+
+- name: SSH with keys only, for the people and the deployment only
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-tradeintel.conf
+    mode: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      AuthenticationMethods publickey
+      AllowUsers {{ (ti_admin_users | map(attribute="name") | list + ["deploy", ansible_user | default("ubuntu")]) | unique | join(" ") }}
+      X11Forwarding no
+      AllowAgentForwarding no
+      MaxAuthTries 3
+      LoginGraceTime 20
+      ClientAliveInterval 300
+  notify: Reload SSH
+
+- name: The settings of SSH are valid
+  ansible.builtin.command: sshd -t
+  changed_when: false
+
+- name: Firewall
+  ansible.builtin.template: { src: nftables.conf.j2, dest: /etc/nftables.conf, mode: "0644", validate: nft -c -f %s }
+  notify: Load firewall
+
+- name: Firewall and clock start with the server
+  ansible.builtin.systemd_service: { name: "{{ item }}", enabled: true, state: started }
+  loop: [nftables, chrony, fail2ban]
+
+- name: Settings of the kernel
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/60-tradeintel.conf
+    mode: "0644"
+    content: |
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.tcp_syncookies = 1
+      kernel.dmesg_restrict = 1
+      kernel.kptr_restrict = 2
+      # Redis writes a copy of itself in the background
+      vm.overcommit_memory = 1
+  notify: Load kernel settings

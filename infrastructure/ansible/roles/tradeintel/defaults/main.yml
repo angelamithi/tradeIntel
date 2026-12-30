@@ -1,0 +1,8 @@
+ti_cosign_version: 3.1.7
+ti_cosign_sha256: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+ti_profiles: [observability, scan] # Monitoring, and the scanner that PDF files need
+# ti_api_workers: one for each CPU unless set. Results: docs/runbooks/load-testing.md
+ti_smoke_only: false # True: no certificate from Let's Encrypt, for a trial without a public name
+ti_ai: { provider: "off", model: sandbox, transfer_reviewed: false }
+vault_backup_repo2: {}
+vault_registry_login: {}

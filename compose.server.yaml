@@ -1,0 +1,53 @@
+# On top of compose.yaml, for staging and production. Images come by digest from a release that was signed; nothing
+# is built on the server. Used by infrastructure/deploy/ti-release, never by hand.
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?set by ti-release}
+    build: !reset null
+    mem_limit: ${POSTGRES_MEMORY:-4g}
+    shm_size: 256m
+    # PostgreSQL assumes a tiny machine unless told. These fit POSTGRES_MEMORY=4g: a quarter for shared_buffers,
+    # three quarters for effective_cache_size. The first five lines repeat compose.yaml.
+    command:
+      - postgres
+      - -cmax_connections=150
+      - -carchive_mode=on
+      - -carchive_timeout=300
+      - -carchive_command=pgbackrest archive-push %p
+      - -cshared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
+      - -ceffective_cache_size=${POSTGRES_CACHE_SIZE:-3GB}
+      - -cwork_mem=16MB
+      - -cmaintenance_work_mem=256MB
+      - -crandom_page_cost=1.1
+      - -cjit=off
+    # Off the machine as well, when PGBACKREST_REPO2_* are set there (docs/runbooks/backup-and-restore.md)
+    env_file: [{ path: "${TI_CONF:-/etc/tradeintel}/backup.env", required: false }]
+  backup:
+    image: ${POSTGRES_IMAGE}
+    env_file: [{ path: "${TI_CONF:-/etc/tradeintel}/backup.env", required: false }]
+  restore:
+    image: ${POSTGRES_IMAGE}
+    env_file: [{ path: "${TI_CONF:-/etc/tradeintel}/backup.env", required: false }]
+  pgbouncer: { image: "${PGBOUNCER_IMAGE:?set by ti-release}", build: !reset null }
+  migrate:
+    image: ${BACKEND_IMAGE:?set by ti-release}
+    build: !reset null
+    volumes: !reset []
+    # Going back, ti-release sets this to "true": an older image does not know the newer structure and leaves it alone.
+    command: ["sh", "-c", "${MIGRATE_COMMAND:-alembic upgrade head}"]
+  api: { image: "${BACKEND_IMAGE}", build: !reset null, volumes: !reset [] }
+  worker: { image: "${BACKEND_IMAGE}", build: !reset null, volumes: !reset [] }
+  ai-worker: { image: "${BACKEND_IMAGE}", build: !reset null, volumes: !reset [] }
+  slow-worker: { image: "${BACKEND_IMAGE}", build: !reset null, volumes: !reset [] }
+  beat: { image: "${BACKEND_IMAGE}", build: !reset null, volumes: !reset [] }
+  web:
+    image: ${WEB_IMAGE:?set by ti-release}
+    build: !reset null
+    environment: { NGINX_MODE: tls, WEB_SERVER_NAME: "${WEB_SERVER_NAME:?the public host name}" }
+    # IPv4 only. Docker passes IPv6 on under one address of its own, so all those people would share one rate limit and
+    # the activity log would show the wrong address. So no AAAA record in the DNS.
+    ports: !override ["0.0.0.0:80:8080", "0.0.0.0:443:8443"]
+    volumes:
+      - ${TI_CONF:-/etc/tradeintel}/certs:/etc/nginx/certs:ro
+      - ${TI_HOME:-/var/lib/tradeintel}/acme:/srv/acme:ro

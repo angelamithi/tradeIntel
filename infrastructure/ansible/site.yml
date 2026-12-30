@@ -1,0 +1,26 @@
+# Sets up a fresh Ubuntu 24.04 server for TradeIntel. It can be run again at any time and then changes nothing.
+#   ansible-playbook -i inventory/staging site.yml --ask-vault-pass
+# Steps before and after: docs/runbooks/server.md
+- name: Server for TradeIntel
+  hosts: tradeintel
+  become: true
+  pre_tasks:
+    - name: Only the system that this was written for
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Ubuntu"
+          - ansible_facts.distribution_version == "24.04"
+        fail_msg: Ubuntu 24.04 is needed
+    - name: Everything that must be set is set
+      ansible.builtin.assert:
+        that:
+          - ti_server_name is match("^[a-z0-9.-]+\.[a-z]+$")
+          - ti_admin_users | length > 0
+          - ti_registry is match("^[a-z0-9.:/_-]+$")
+          - ti_cosign_args | length > 0
+          - vault_db_passwords.values() | map("length") | min >= 24
+          - ti_env in ["staging", "production"]
+        fail_msg: See inventory/example.yml
+        quiet: true
+      no_log: true
+  roles: [base, docker, tradeintel]

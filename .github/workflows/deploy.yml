@@ -1,0 +1,108 @@
+name: Deploy
+
+# Installs a release of "Release images" on staging, tries it there, and then, after a person approved it, on production.
+# Each environment holds its own secrets. Production needs "Required reviewers" in the settings of the repository;
+# without them nothing asks. The key can start releases on the server and nothing else (docs/runbooks/release.md).
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Number of the run of "Release images" (in its address)
+        required: true
+        type: string
+      production:
+        description: Go on to production after staging
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read # To fetch the release of the other run
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: { name: staging, url: "${{ vars.PUBLIC_URL }}" }
+    steps:
+      - name: Fetch the release
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ inputs.run_id }}" }
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json conclusion,headBranch,workflowName \
+            --jq 'select(.conclusion == "success" and .headBranch == "main" and .workflowName == "Release images")' | grep -q .
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name release
+          cat release.txt
+      - name: Install it. The server checks the signatures, makes a backup and goes back by itself if it does not work
+        env: { KEY: "${{ secrets.DEPLOY_KEY }}", HOST: "${{ secrets.DEPLOY_HOST }}", HOST_KEY: "${{ secrets.DEPLOY_HOST_KEY }}" }
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" >~/.ssh/key && chmod 600 ~/.ssh/key
+          printf '%s\n' "$HOST_KEY" >~/.ssh/known_hosts
+          ssh -i ~/.ssh/key -o StrictHostKeyChecking=yes -o BatchMode=yes "deploy@$HOST" deploy <release.txt
+
+  try:
+    needs: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: staging
+    env:
+      BASE_URL: ${{ vars.PUBLIC_URL }}
+      TI_SEED_PASSWORD: ${{ secrets.SEED_PASSWORD }}
+      TI_SEED_TOTP_SECRET: ${{ secrets.SEED_TOTP_SECRET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - name: People can work with it
+        working-directory: frontend
+        env: { E2E_BASE_URL: "${{ vars.PUBLIC_URL }}", E2E_MAIL_DIR: /tmp }
+        run: |
+          npm ci && npx playwright install --with-deps chromium
+          npx playwright test smoke.spec.ts
+      - name: Attacks with ZAP, on our own staging only
+        run: |
+          mkdir -p zap && chmod 777 zap
+          ZAP_AUTH_HEADER_VALUE="Bearer $(python3 tests/security/token.py)"
+          echo "::add-mask::$ZAP_AUTH_HEADER_VALUE"
+          export ZAP_AUTH_HEADER_VALUE ZAP_OUT=/zap/out ZAP_API_FILE=/zap/api.json
+          python3 tests/security/spec.py "$ZAP_AUTH_HEADER_VALUE" <docs/api/openapi.json >api.json
+          docker run --rm -v "$PWD/tests/security:/zap/wrk:ro" -v "$PWD/api.json:/zap/api.json:ro" -v "$PWD/zap:/zap/out" \
+            -e BASE_URL -e ZAP_AUTH_HEADER_VALUE -e ZAP_OUT -e ZAP_API_FILE \
+            ghcr.io/zaproxy/zaproxy:2.17.1 zap.sh -cmd -autorun /zap/wrk/zap.yaml
+          python3 tests/security/check.py zap/zap.json "$ZAP_AUTH_HEADER_VALUE"
+      - name: Speed
+        run: |
+          docker run --rm -i -e BASE_URL -e TI_SEED_PASSWORD -e VUS=10 -e DURATION=60s grafana/k6:1.0.0 run - <tests/load/smoke.js
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: zap, path: zap, retention-days: 30, if-no-files-found: ignore }
+
+  production:
+    if: inputs.production
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: { name: production, url: "${{ vars.PUBLIC_URL }}" }
+    steps:
+      - name: Fetch the release
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ inputs.run_id }}" }
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json conclusion,headBranch,workflowName \
+            --jq 'select(.conclusion == "success" and .headBranch == "main" and .workflowName == "Release images")' | grep -q .
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name release
+          cat release.txt
+      - name: Install it. The server checks the signatures, makes a backup and goes back by itself if it does not work
+        env: { KEY: "${{ secrets.DEPLOY_KEY }}", HOST: "${{ secrets.DEPLOY_HOST }}", HOST_KEY: "${{ secrets.DEPLOY_HOST_KEY }}" }
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" >~/.ssh/key && chmod 600 ~/.ssh/key
+          printf '%s\n' "$HOST_KEY" >~/.ssh/known_hosts
+          ssh -i ~/.ssh/key -o StrictHostKeyChecking=yes -o BatchMode=yes "deploy@$HOST" deploy <release.txt

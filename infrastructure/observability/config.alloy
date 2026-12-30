@@ -1,0 +1,45 @@
+// Reads the log files that Docker writes. It needs no access to the Docker socket, which would be as good as root.
+local.file_match "containers" {
+	path_targets = [{__path__ = "/var/lib/docker/containers/*/*-json.log"}]
+}
+
+loki.source.file "containers" {
+	targets    = local.file_match.containers.targets
+	forward_to = [loki.process.containers.receiver]
+}
+
+loki.process "containers" {
+	forward_to = [loki.write.here.receiver]
+
+	// {"log": "...", "stream": "stdout", "attrs": {"tag": "tradeintel-api-1"}, "time": "..."}
+	stage.json {
+		expressions = {line = "log", container = "attrs.tag", time = "time"}
+	}
+
+	stage.timestamp {
+		source = "time"
+		format = "RFC3339Nano"
+	}
+
+	stage.output {
+		source = "line"
+	}
+	// Our own lines are JSON too. Few values each, so that the index stays small.
+	stage.json {
+		expressions = {level = "level"}
+	}
+
+	stage.labels {
+		values = {container = "", level = ""}
+	}
+
+	stage.label_drop {
+		values = ["filename"]
+	}
+}
+
+loki.write "here" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

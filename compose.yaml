@@ -1,0 +1,406 @@
+# Development and single-host deployment. One host is not highly available (docs/adr/0011).
+# Start with: make env && make up. With monitoring: docker compose --profile observability up -d
+
+name: tradeintel
+
+# The name of the container goes into each line, so that logs can be found by service. Old files are removed.
+x-logging: &logging
+  driver: json-file
+  options: { tag: "{{.Name}}", max-size: 20m, max-file: "5" }
+
+x-hardened: &hardened
+  logging: *logging
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-backend: &backend
+  <<: *hardened
+  image: ${BACKEND_IMAGE:-tradeintel-backend:dev}
+  build: { context: ., dockerfile: infrastructure/docker/backend.Dockerfile }
+  networks: [data, edge]
+  volumes: ["./.local/mail:/mail"]
+
+x-backend-env: &backend-env
+  TI_ENV: ${TI_ENV:?run make env}
+  TI_LOG_LEVEL: ${TI_LOG_LEVEL:-INFO}
+  TI_RELEASE: ${RELEASE:-development}
+  TI_DB_HOST: pgbouncer
+  TI_DB_PORT: "6432"
+  TI_DB_NAME: ${TI_DB_NAME:-tradeintel}
+  TI_DB_AUTH_PASSWORD: ${TI_DB_AUTH_PASSWORD:?run make env}
+  TI_DB_APP_PASSWORD: ${TI_DB_APP_PASSWORD:?run make env}
+  TI_DB_PLATFORM_PASSWORD: ${TI_DB_PLATFORM_PASSWORD:?run make env}
+  TI_DB_WORKER_PASSWORD: ${TI_DB_WORKER_PASSWORD:?run make env}
+  TI_REDIS_STATE_URL: redis://ti_app:${REDIS_STATE_PASSWORD:?run make env}@redis-state:6379/0
+  TI_REDIS_CACHE_URL: redis://ti_app:${REDIS_CACHE_PASSWORD:?run make env}@redis-cache:6379/0
+  TI_ENCRYPTION_KEYS: ${TI_ENCRYPTION_KEYS:?run make env}
+  TI_ACCESS_TOKEN_TTL_SECONDS: ${TI_ACCESS_TOKEN_TTL_SECONDS:-600}
+  TI_PUBLIC_WEB_URL: ${TI_PUBLIC_WEB_URL:-http://localhost:5173}
+  TI_ALLOWED_ORIGINS: ${TI_ALLOWED_ORIGINS:-http://localhost:5173}
+  TI_NATIVE_ORIGINS: ${TI_NATIVE_ORIGINS:-https://localhost,capacitor://localhost}
+  TI_COOKIE_SECURE: ${TI_COOKIE_SECURE:-true}
+  TI_CLAMAV_ADDRESS: ${TI_CLAMAV_ADDRESS:-}
+  TI_AI_PROVIDER: ${TI_AI_PROVIDER:-off}
+  TI_AI_MODEL: ${TI_AI_MODEL:-sandbox}
+  TI_AI_TRANSFER_REVIEWED: ${TI_AI_TRANSFER_REVIEWED:-false}
+  TI_MAIL_BACKEND: ${TI_MAIL_BACKEND:-file}
+  TI_MAIL_FILE_DIR: /mail
+  TI_MAIL_FROM: ${TI_MAIL_FROM:-TradeIntel <no-reply@tradeintel.example>}
+  TI_SMTP_HOST: ${TI_SMTP_HOST:-localhost}
+  TI_SMTP_PORT: ${TI_SMTP_PORT:-587}
+  TI_SMTP_USERNAME: ${TI_SMTP_USERNAME:-}
+  TI_SMTP_PASSWORD: ${TI_SMTP_PASSWORD:-}
+  TI_SMTP_STARTTLS: ${TI_SMTP_STARTTLS:-false}
+  TI_OTLP_ENDPOINT: ${TI_OTLP_ENDPOINT:-}
+  TI_TRACE_RATIO: ${TI_TRACE_RATIO:-0.1}
+  PROMETHEUS_MULTIPROC_DIR: /tmp/metrics
+
+# The queue has a Redis user of its own, which the API does not know.
+x-worker-env: &worker-env
+  <<: *backend-env
+  TI_REDIS_QUEUE_URL: redis://ti_queue:${REDIS_QUEUE_PASSWORD:?run make env}@redis-state:6379/0
+  TI_WORKER_METRICS_PORT: "9100"
+
+x-worker-health: &worker-health
+  test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9100/', timeout=3)"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 30s
+
+# pgBackRest reads these. The repository is encrypted before it is written (docs/runbooks/backup-and-restore.md).
+x-backup-env: &backup-env
+  PGBACKREST_STANZA: main
+  PGBACKREST_PG1_PATH: /var/lib/postgresql/data
+  PGBACKREST_REPO1_PATH: /backup
+  PGBACKREST_REPO1_CIPHER_TYPE: aes-256-cbc
+  PGBACKREST_REPO1_CIPHER_PASS: ${BACKUP_PASSWORD:?run make env}
+  PGBACKREST_REPO1_RETENTION_FULL: ${BACKUP_WEEKS:-5}
+  PGBACKREST_COMPRESS_TYPE: zst
+  PGBACKREST_START_FAST: "y"
+  PGBACKREST_LOG_LEVEL_FILE: "off"
+  PGBACKREST_LOCK_PATH: /tmp/pgbackrest
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-tradeintel-postgres:dev}
+    build: { context: ., dockerfile: infrastructure/docker/postgres.Dockerfile }
+    restart: unless-stopped
+    logging: *logging
+    networks: [data]
+    # Every change goes to the backup within five minutes at most.
+    command:
+      - postgres
+      - -c
+      - max_connections=150
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - archive_command=pgbackrest archive-push %p
+    environment:
+      <<: *backup-env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run make env}
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256 --data-checksums
+      TI_DB_NAME: ${TI_DB_NAME:-tradeintel}
+      TI_DB_OWNER_PASSWORD: ${TI_DB_OWNER_PASSWORD:?run make env}
+      TI_DB_AUTH_PASSWORD: ${TI_DB_AUTH_PASSWORD}
+      TI_DB_APP_PASSWORD: ${TI_DB_APP_PASSWORD}
+      TI_DB_PLATFORM_PASSWORD: ${TI_DB_PLATFORM_PASSWORD}
+      TI_DB_WORKER_PASSWORD: ${TI_DB_WORKER_PASSWORD}
+      TI_DB_MONITOR_PASSWORD: ${TI_DB_MONITOR_PASSWORD:?run make env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - postgres-socket:/var/run/postgresql
+      - backup:/backup
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d $$TI_DB_NAME"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+
+  # Every night a backup, on Sunday a full one and a trial restore. The volume `backup` is on this machine: copy it
+  # to another place, or set PGBACKREST_REPO2_* (docs/runbooks/backup-and-restore.md).
+  backup:
+    <<: *hardened
+    image: ${POSTGRES_IMAGE:-tradeintel-postgres:dev}
+    user: postgres
+    networks: [data]
+    entrypoint: ["ti-backup", "loop"]
+    environment: { <<: *backup-env, TI_DB_NAME: "${TI_DB_NAME:-tradeintel}", BACKUP_AT: "${BACKUP_AT:-01:17}" }
+    volumes:
+      - postgres:/var/lib/postgresql/data:ro
+      - postgres-socket:/var/run/postgresql
+      - backup:/backup
+      - restore:/restore
+    healthcheck: { disable: true } # The alerts look at what it achieved
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # Only by hand: docker compose run --rm restore [--repo 2] [--to "..."] (docs/runbooks/backup-and-restore.md)
+  restore:
+    <<: *hardened
+    profiles: [restore]
+    image: ${POSTGRES_IMAGE:-tradeintel-postgres:dev}
+    restart: "no"
+    user: postgres
+    networks: [data]
+    entrypoint: ["ti-backup", "restore"]
+    environment: { <<: *backup-env, TI_DB_NAME: "${TI_DB_NAME:-tradeintel}" }
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - postgres-socket:/var/run/postgresql
+      - backup:/backup
+    healthcheck: { disable: true }
+
+  pgbouncer:
+    <<: *hardened
+    image: ${PGBOUNCER_IMAGE:-tradeintel-pgbouncer:dev}
+    build: { context: ., dockerfile: infrastructure/docker/pgbouncer.Dockerfile }
+    networks: [data]
+    environment:
+      TI_DB_NAME: ${TI_DB_NAME:-tradeintel}
+      TI_DB_AUTH_PASSWORD: ${TI_DB_AUTH_PASSWORD}
+      TI_DB_APP_PASSWORD: ${TI_DB_APP_PASSWORD}
+      TI_DB_PLATFORM_PASSWORD: ${TI_DB_PLATFORM_PASSWORD}
+      TI_DB_WORKER_PASSWORD: ${TI_DB_WORKER_PASSWORD}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  redis-state:
+    <<: *hardened
+    image: redis:7-bookworm
+    networks: [data]
+    user: redis
+    environment:
+      REDIS_STATE_PASSWORD: ${REDIS_STATE_PASSWORD}
+      REDIS_QUEUE_PASSWORD: ${REDIS_QUEUE_PASSWORD}
+      REDIS_MONITOR_PASSWORD: ${REDIS_MONITOR_PASSWORD:?run make env}
+    # Read from the environment, so that no password shows in the process list of the host.
+    command: ["sh", "-c", "sh /config.sh state | exec redis-server - --dir /data"]
+    volumes: [redis-state:/data, "./infrastructure/docker/redis/config.sh:/config.sh:ro"]
+    healthcheck: &redis-health
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_MONITOR_PASSWORD redis-cli --user ti_monitor ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-cache:
+    <<: *hardened
+    image: redis:7-bookworm
+    networks: [data]
+    user: redis
+    environment:
+      REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD}
+      REDIS_MONITOR_PASSWORD: ${REDIS_MONITOR_PASSWORD}
+    command: ["sh", "-c", "sh /config.sh cache | exec redis-server - --dir /tmp"]
+    volumes: ["./infrastructure/docker/redis/config.sh:/config.sh:ro"]
+    healthcheck: *redis-health
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    networks: [data]
+    healthcheck: { disable: true }
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      TI_MIGRATION_DATABASE_URL: postgresql+psycopg://ti_owner:${TI_DB_OWNER_PASSWORD}@postgres:5432/${TI_DB_NAME:-tradeintel}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *backend
+    environment: { <<: *backend-env, API_WORKERS: "${API_WORKERS:-2}" }
+    depends_on: &backend-deps
+      migrate: { condition: service_completed_successfully }
+      pgbouncer: { condition: service_started }
+      redis-state: { condition: service_healthy }
+      redis-cache: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    mem_limit: 1g
+
+  worker:
+    <<: *backend
+    environment: { <<: *worker-env, TI_SERVICE: worker }
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--queues", "celery", "--concurrency", "2", "--without-gossip", "--without-mingle", "--without-heartbeat", "--loglevel", "INFO"]
+    healthcheck: *worker-health
+    depends_on: *backend-deps
+    mem_limit: 768m
+
+  # Copies of all records of an organisation take long. Here they do not hold up mails and books.
+  slow-worker:
+    <<: *backend
+    environment: { <<: *worker-env, TI_SERVICE: slow-worker }
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--queues", "slow", "--concurrency", "1", "--without-gossip", "--without-mingle", "--without-heartbeat", "--loglevel", "INFO"]
+    healthcheck: *worker-health
+    depends_on: *backend-deps
+    mem_limit: 768m
+
+  # Only with `docker compose --profile scan up`, and TI_CLAMAV_ADDRESS=clamav:3310 in .env. It downloads its
+  # signatures from the internet and needs about 1.5 GB of memory.
+  clamav:
+    image: clamav/clamav:1.4
+    profiles: [scan]
+    restart: unless-stopped
+    networks: [data, edge]
+    volumes: [clamav:/var/lib/clamav]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 3g
+
+  # Separate, so that slow model calls never delay mail, and the only container that holds the provider's key.
+  ai-worker:
+    <<: *backend
+    environment: { <<: *worker-env, TI_SERVICE: ai-worker, TI_AI_API_KEY: "${TI_AI_API_KEY:-}" }
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--queues", "ai", "--concurrency", "2", "--without-gossip", "--without-mingle", "--without-heartbeat", "--loglevel", "INFO"]
+    healthcheck: *worker-health
+    depends_on: *backend-deps
+    mem_limit: 512m
+
+  # Exactly one instance. A second would only add duplicate polls, which the relay tolerates.
+  beat:
+    <<: *backend
+    environment: { <<: *worker-env, TI_SERVICE: beat }
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--schedule", "/tmp/beat"]
+    healthcheck: { disable: true } # Seen by the worker: without the scheduler its checks are late
+    depends_on: *backend-deps
+    mem_limit: 256m
+
+  web:
+    <<: *hardened
+    image: ${WEB_IMAGE:-tradeintel-web:dev}
+    build: { context: ., dockerfile: infrastructure/docker/web.Dockerfile }
+    networks: [edge]
+    ports: ["127.0.0.1:5173:8080"]
+    depends_on:
+      # Nginx resolves the API once at start, so it must restart when the API container is replaced.
+      api: { condition: service_healthy, restart: true }
+
+  # --- Monitoring: docker compose --profile observability up -d (docs/runbooks/monitoring.md) ---
+  # Grafana is on http://127.0.0.1:3000 of this machine only. Reach it through a VPN or an SSH tunnel.
+
+  prometheus:
+    <<: *hardened
+    image: prom/prometheus:v3.17.0
+    profiles: [observability]
+    networks: [data]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
+    volumes: ["./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro", "prometheus:/prometheus"]
+    mem_limit: 1g
+
+  # In both networks, because it calls the outside.
+  alertmanager:
+    <<: *hardened
+    image: prom/alertmanager:v0.35.1
+    profiles: [observability]
+    networks: [data, edge]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    volumes: ["./infrastructure/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro", "./infrastructure/observability/secrets:/etc/alertmanager/secrets:ro", "alertmanager:/alertmanager"]
+    mem_limit: 128m
+
+  loki:
+    <<: *hardened
+    image: grafana/loki:3.7.11
+    profiles: [observability]
+    networks: [data]
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes: ["./infrastructure/observability/loki.yml:/etc/loki/loki.yml:ro", "loki:/loki"]
+    mem_limit: 1g
+
+  # Reads log files as root, because Docker writes them so. It cannot write, and has no access to the Docker socket.
+  alloy:
+    <<: *hardened
+    image: grafana/alloy:v1.23.0
+    profiles: [observability]
+    networks: [data]
+    user: root
+    cap_add: [DAC_READ_SEARCH]
+    command: ["run", "--disable-reporting", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    volumes: ["./infrastructure/observability/config.alloy:/etc/alloy/config.alloy:ro", "/var/lib/docker/containers:/var/lib/docker/containers:ro", "alloy:/var/lib/alloy/data"]
+    mem_limit: 512m
+
+  tempo:
+    <<: *hardened
+    image: grafana/tempo:3.1.2
+    profiles: [observability]
+    networks: [data]
+    command: ["-config.file=/etc/tempo.yml"]
+    volumes: ["./infrastructure/observability/tempo.yml:/etc/tempo.yml:ro", "tempo:/var/tempo"]
+    mem_limit: 1g
+
+  grafana:
+    <<: *hardened
+    image: grafana/grafana:13.4.1
+    profiles: [observability]
+    networks: [data, edge]
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?run make env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes: ["./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro", "./infrastructure/observability/grafana/dashboards:/etc/grafana/dashboards:ro", "grafana:/var/lib/grafana"]
+    mem_limit: 512m
+
+  postgres-exporter:
+    <<: *hardened
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+    profiles: [observability]
+    networks: [data]
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${TI_DB_NAME:-tradeintel}?sslmode=disable
+      DATA_SOURCE_USER: ti_monitor
+      DATA_SOURCE_PASS: ${TI_DB_MONITOR_PASSWORD}
+    mem_limit: 128m
+
+  redis-state-exporter: &redis-exporter
+    <<: *hardened
+    image: oliver006/redis_exporter:v1.100.0
+    profiles: [observability]
+    networks: [data]
+    environment: { REDIS_ADDR: "redis://redis-state:6379", REDIS_USER: ti_monitor, REDIS_PASSWORD: "${REDIS_MONITOR_PASSWORD}", REDIS_EXPORTER_CONFIG_COMMAND: "-" }
+    mem_limit: 64m
+
+  redis-cache-exporter:
+    <<: *redis-exporter
+    environment: { REDIS_ADDR: "redis://redis-cache:6379", REDIS_USER: ti_monitor, REDIS_PASSWORD: "${REDIS_MONITOR_PASSWORD}", REDIS_EXPORTER_CONFIG_COMMAND: "-" }
+
+  node-exporter:
+    <<: *hardened
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    profiles: [observability]
+    networks: [data]
+    pid: host
+    command: ["--path.rootfs=/host"]
+    volumes: ["/:/host:ro,rslave"]
+    mem_limit: 64m
+
+networks:
+  edge: {}
+  # No route to the internet for PostgreSQL and Redis.
+  data: { internal: true }
+
+volumes:
+  postgres: {}
+  postgres-socket: {}
+  backup: {}
+  restore: {}
+  prometheus: {}
+  alertmanager: {}
+  loki: {}
+  alloy: {}
+  tempo: {}
+  grafana: {}
+  clamav: {}
+  redis-state: {}

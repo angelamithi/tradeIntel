@@ -1,0 +1,124 @@
+# Each alert says what a person has to do. Tests: alerts.test.yml. Runbook: docs/runbooks/monitoring.md
+groups:
+  - name: users-notice
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "The API does not answer", runbook: "docs/runbooks/monitoring.md#apidown" }
+      - alert: ManyErrors
+        expr: |
+          sum(rate(ti_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(ti_http_requests_total[5m])) > 0.02
+          and sum(increase(ti_http_requests_total{status=~"5.."}[5m])) > 5
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "More than 2 % of requests fail", runbook: "docs/runbooks/monitoring.md#manyerrors" }
+      - alert: SlowAnswers
+        expr: histogram_quantile(0.95, sum by (le) (rate(ti_http_request_seconds_bucket{route!~"/internal.*|.*/content|.*/export"}[10m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "One in 20 requests takes longer than 500 ms", runbook: "docs/runbooks/monitoring.md#slowanswers" }
+      - alert: RequestsTurnedAway
+        expr: sum(increase(ti_http_requests_shed_total[5m])) > 0
+        labels: { severity: warning }
+        annotations: { summary: "The API was too busy and refused requests", runbook: "docs/runbooks/monitoring.md#requeststurnedaway" }
+  - name: parts
+    rules:
+      - alert: PartDown
+        expr: ti_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.name }} does not answer", runbook: "docs/runbooks/monitoring.md#partdown" }
+      - alert: TargetDown
+        expr: up{job!="api"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Prometheus cannot reach {{ $labels.job }} {{ $labels.instance }}", runbook: "docs/runbooks/monitoring.md#targetdown" }
+      - alert: WorkerSilent
+        expr: ti_check_late{name=~".*worker"} == 1
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.name }} did not report: mails, books or copies are not made", runbook: "docs/runbooks/monitoring.md#workersilent" }
+      - alert: QueueStuck
+        expr: ti_queue_oldest_seconds > 300
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "An event has waited for more than 5 minutes", runbook: "docs/runbooks/monitoring.md#queuestuck" }
+      - alert: EventGivenUp
+        expr: ti_queue_events{name="dead"} > 0
+        labels: { severity: warning }
+        annotations: { summary: "{{ $value }} events were given up. Look at Health in the console", runbook: "docs/runbooks/monitoring.md#eventgivenup" }
+      - alert: TasksFail
+        expr: sum by (task) (increase(ti_tasks_total{state="FAILURE"}[30m])) > 2
+        labels: { severity: warning }
+        annotations: { summary: "The task {{ $labels.task }} fails again and again", runbook: "docs/runbooks/monitoring.md#tasksfail" }
+  - name: backups
+    rules:
+      - alert: BackupLate
+        expr: ti_check_late{name=~"backup|backup_full|wal_archive"} == 1
+        for: 15m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.name }} is late. Data could be lost", runbook: "docs/runbooks/backup-and-restore.md" }
+      - alert: RestoreNotTested
+        expr: ti_check_late{name="restore_test"} == 1
+        for: 1h
+        labels: { severity: warning }
+        annotations: { summary: "No restore was tried for 35 days", runbook: "docs/runbooks/backup-and-restore.md#drill" }
+  - name: security
+    rules:
+      - alert: ManyFailedSignIns
+        expr: sum(increase(ti_security_events_total{action=~"login.*"}[10m])) > 50
+        labels: { severity: warning }
+        annotations: { summary: "{{ $value | humanize }} failed sign-ins in 10 minutes", runbook: "docs/runbooks/incident-response.md#sign-in" }
+      - alert: StolenSession
+        expr: increase(ti_security_events_total{action="session.refresh_reuse"}[10m]) > 0
+        labels: { severity: critical }
+        annotations: { summary: "A used refresh token came back. The session was ended", runbook: "docs/runbooks/incident-response.md#stolen-session" }
+      - alert: ManyRefusals
+        expr: sum(increase(ti_security_events_total{action="access.denied"}[10m])) > 100
+        labels: { severity: warning }
+        annotations: { summary: "{{ $value | humanize }} refusals in 10 minutes. Somebody may be trying doors", runbook: "docs/runbooks/incident-response.md#refusals" }
+      - alert: ReachingForRights
+        expr: sum(increase(ti_security_events_total{code=~"exceeds_own_permissions|self_change|self_approval"}[30m])) > 5
+        labels: { severity: warning }
+        annotations: { summary: "Somebody tries to give rights that they do not have, or to approve their own work", runbook: "docs/runbooks/incident-response.md#refusals" }
+      - alert: Outsiders
+        expr: sum(increase(ti_security_events_total{code=~"not_a_member|not_platform_admin"}[10m])) > 10
+        labels: { severity: warning }
+        annotations: { summary: "Signed-in people ask for organisations or the console that are not theirs", runbook: "docs/runbooks/incident-response.md#refusals" }
+      - alert: AssistantSpendsMuch
+        expr: delta(ti_ai_tokens[1h]) > 1000000
+        labels: { severity: warning }
+        annotations: { summary: "The assistant used {{ $value | humanize }} tokens in an hour", runbook: "docs/runbooks/ai-assistant.md#it-used-much-in-an-hour" }
+      - alert: HarmfulFile
+        expr: increase(ti_security_events_total{action="document.blocked"}[15m]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "A harmful file was uploaded and blocked", runbook: "docs/runbooks/incident-response.md#file" }
+      - alert: AssistantCrossedALine
+        expr: sum(increase(ti_security_events_total{action="ai.tool_denied"}[15m])) > 5
+        labels: { severity: warning }
+        annotations: { summary: "The assistant asked for tools that it may not use", runbook: "docs/runbooks/ai-assistant.md#it-used-much-in-an-hour" }
+  - name: capacity
+    rules:
+      - alert: DiskFull
+        expr: node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|ramfs"} / node_filesystem_size_bytes < 0.15 and node_filesystem_readonly == 0
+        for: 10m
+        labels: { severity: critical }
+        annotations: { summary: "Less than 15 % of {{ $labels.mountpoint }} is free", runbook: "docs/runbooks/monitoring.md#diskfull" }
+      - alert: MemoryShort
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.08
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Less than 8 % of the memory is available", runbook: "docs/runbooks/monitoring.md#memoryshort" }
+      - alert: ManyConnections
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "PostgreSQL has few connections left", runbook: "docs/runbooks/monitoring.md#manyconnections" }
+      - alert: StateRedisFull
+        expr: redis_memory_used_bytes{redis="state"} / redis_memory_max_bytes{redis="state"} > 0.8 and redis_memory_max_bytes{redis="state"} > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "The Redis for sessions is nearly full. When it is full, nobody can sign in", runbook: "docs/runbooks/monitoring.md#stateredisfull" }

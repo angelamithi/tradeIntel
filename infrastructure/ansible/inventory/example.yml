@@ -1,0 +1,28 @@
+# Copy to inventory/<staging or production>/hosts.yml and group_vars/all/{main,vault}.yml. Neither holds real values here.
+# vault.yml is encrypted: ansible-vault encrypt inventory/production/group_vars/all/vault.yml
+hosts.yml:
+  all: { children: { tradeintel: { hosts: { server.example.com: { ansible_user: ubuntu } } } } }
+
+main.yml:
+  ti_env: staging # or production
+  ti_server_name: staging.example.com
+  ti_registry: ghcr.io/owner/repository # Images from anywhere else are refused
+  ti_admin_users: [{ name: amina, key: "ssh-ed25519 AAAA..." }] # People. They may become root with sudo
+  ti_deploy_key: "ssh-ed25519 AAAA..." # Of the deployment workflow. It can start releases and nothing else
+  ti_ssh_from: ["0.0.0.0/0"] # Better: only the addresses of your office or VPN
+  ti_acme_email: ops@example.com
+  ti_cosign_args:
+    - --certificate-identity=https://github.com/OWNER/REPOSITORY/.github/workflows/release-images.yml@refs/heads/main
+    - --certificate-oidc-issuer=https://token.actions.githubusercontent.com
+  ti_smtp: { host: smtp.example.com, port: 587, from: "TradeIntel <no-reply@example.com>" }
+
+vault.yml: # openssl rand -hex 20 for each password
+  vault_db_passwords: { postgres: "", owner: "", auth: "", app: "", platform: "", worker: "", monitor: "" }
+  vault_redis_passwords: { state: "", cache: "", queue: "", monitor: "" }
+  vault_encryption_keys: "" # python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+  vault_backup_password: "" # Also in the password manager of two people
+  vault_grafana_password: ""
+  vault_smtp: { username: "", password: "" }
+  vault_alert_webhook: "" # Where alerts go
+  vault_registry_login: { username: "", token: "" } # Read only
+  vault_backup_repo2: {} # Second place, see docs/runbooks/backup-and-restore.md

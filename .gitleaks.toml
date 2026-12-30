@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Published TOTP test value and a deliberately weak password that the tests expect to be refused"
+regexes = ['''JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP''', '''TradeIntel2026''']

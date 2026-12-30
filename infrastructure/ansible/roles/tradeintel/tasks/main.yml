@@ -1,0 +1,81 @@
+- name: Account of the deployment
+  ansible.builtin.user: { name: deploy, system: true, shell: /bin/sh, home: /var/lib/deploy, password_lock: true }
+
+- name: Folder for its key
+  ansible.builtin.file: { path: /var/lib/deploy/.ssh, state: directory, owner: root, group: deploy, mode: "0750" }
+
+- name: Its key starts one program, whatever is asked for
+  ansible.builtin.copy:
+    dest: /var/lib/deploy/.ssh/authorized_keys
+    content: "restrict,command=\"sudo /usr/local/sbin/ti-release\" {{ ti_deploy_key }}\n"
+    owner: root
+    group: deploy
+    mode: "0640"
+
+- name: And may run only that as root
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/60-deploy
+    mode: "0440"
+    validate: visudo -cf %s
+    content: |
+      Defaults!/usr/local/sbin/ti-release env_keep += "SSH_ORIGINAL_COMMAND"
+      deploy ALL=(root) NOPASSWD: /usr/local/sbin/ti-release ""
+
+- name: Folders
+  ansible.builtin.file: { path: "{{ item.path }}", state: directory, owner: root, group: root, mode: "{{ item.mode }}" }
+  loop:
+    - { path: /etc/tradeintel, mode: "0755" }
+    - { path: /etc/tradeintel/certs, mode: "0755" }
+    - { path: /etc/tradeintel/observability-secrets, mode: "0755" }
+    - { path: /var/lib/tradeintel, mode: "0755" }
+    - { path: /var/lib/tradeintel/acme, mode: "0755" }
+    - { path: /var/lib/tradeintel/releases, mode: "0755" }
+  loop_control: { label: "{{ item.path }}" }
+
+- name: Settings and secrets
+  ansible.builtin.template: { src: tradeintel.env.j2, dest: /etc/tradeintel/tradeintel.env, owner: root, group: root, mode: "0600" }
+  no_log: true
+  notify: Say that settings changed
+
+- name: Second place for backups
+  ansible.builtin.template: { src: backup.env.j2, dest: /etc/tradeintel/backup.env, owner: root, group: root, mode: "0600" }
+  no_log: true
+  notify: Say that settings changed
+
+- name: Where alerts go
+  ansible.builtin.copy: { dest: /etc/tradeintel/observability-secrets/webhook_url, content: "{{ vault_alert_webhook }}", owner: "65534", mode: "0400" }
+  no_log: true
+
+- name: Whose signature counts
+  ansible.builtin.copy: { dest: /etc/tradeintel/cosign.args, content: "{{ ti_cosign_args | join('\n') }}\n", mode: "0644" }
+
+- name: Which registry counts
+  ansible.builtin.copy: { dest: /etc/tradeintel/registry, content: "{{ ti_registry }}\n", mode: "0644" }
+
+- name: Cosign checks signatures
+  ansible.builtin.get_url:
+    url: "https://github.com/sigstore/cosign/releases/download/v{{ ti_cosign_version }}/cosign-linux-amd64"
+    dest: /usr/local/bin/cosign
+    checksum: "sha256:{{ ti_cosign_sha256 }}"
+    mode: "0755"
+
+- name: The release program, and one to look at what runs
+  ansible.builtin.copy: { src: "{{ playbook_dir }}/../deploy/{{ item }}", dest: "/usr/local/sbin/{{ item }}", owner: root, group: root, mode: "0755" }
+  loop: [ti-release, ti-compose]
+
+- name: Registry
+  when: vault_registry_login | length > 0
+  no_log: true
+  block:
+    - name: Folder of Docker's settings
+      ansible.builtin.file: { path: /root/.docker, state: directory, mode: "0700" }
+    - name: Read access to the registry
+      ansible.builtin.copy:
+        dest: /root/.docker/config.json
+        mode: "0600"
+        content: "{{ {'auths': {ti_registry.split('/')[0]: {'auth': login | b64encode}}} | to_json }}"
+      vars: { login: "{{ vault_registry_login.username }}:{{ vault_registry_login.token }}" }
+
+- name: Certificate
+  when: not ti_smoke_only
+  ansible.builtin.include_tasks: certificate.yml

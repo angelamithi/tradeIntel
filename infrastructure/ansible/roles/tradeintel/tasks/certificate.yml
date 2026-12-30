@@ -1,0 +1,41 @@
+- name: Certbot
+  ansible.builtin.apt: { name: certbot, install_recommends: false }
+
+- name: After a renewal Nginx gets the new certificate
+  ansible.builtin.copy:
+    dest: /etc/letsencrypt/renewal-hooks/deploy/tradeintel
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # The web container runs without rights, as user 101. It may read this copy and nothing else of certbot.
+      set -eu
+      install -m 0444 "/etc/letsencrypt/live/{{ ti_server_name }}/fullchain.pem" /etc/tradeintel/certs/tls.crt
+      install -m 0400 -o 101 -g 101 "/etc/letsencrypt/live/{{ ti_server_name }}/privkey.pem" /etc/tradeintel/certs/tls.key
+      web="$(docker ps -q --filter label=com.docker.compose.project=tradeintel --filter label=com.docker.compose.service=web)"
+      [ -z "$web" ] || docker exec "$web" nginx -s reload
+
+# The first one before anything listens on port 80, the later ones through Nginx
+- name: First certificate
+  ansible.builtin.command:
+    cmd: certbot certonly --standalone --non-interactive --agree-tos -m {{ ti_acme_email }} -d {{ ti_server_name }}
+    creates: /etc/letsencrypt/live/{{ ti_server_name }}/fullchain.pem
+
+- name: Give it to Nginx
+  ansible.builtin.command:
+    cmd: /etc/letsencrypt/renewal-hooks/deploy/tradeintel
+    creates: /etc/tradeintel/certs/tls.crt
+
+- name: Renewals go through Nginx
+  ansible.builtin.lineinfile:
+    path: /etc/letsencrypt/renewal/{{ ti_server_name }}.conf
+    regexp: "^authenticator ="
+    line: "authenticator = webroot"
+
+- name: Folder for the check of the certificate authority
+  ansible.builtin.lineinfile:
+    path: /etc/letsencrypt/renewal/{{ ti_server_name }}.conf
+    insertafter: "^authenticator ="
+    line: "webroot_path = /var/lib/tradeintel/acme"
+
+- name: Renewals run by themselves
+  ansible.builtin.systemd_service: { name: certbot.timer, enabled: true, state: started }

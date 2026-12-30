@@ -1,0 +1,87 @@
+name: Release images
+
+# Builds, scans, publishes and signs images, and writes down their digests as one release. It installs nothing:
+# deploy.yml does that. Servers accept only images that were signed by this file on the branch main.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release # Configure required reviewers for this environment in the repository settings.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # Keyless signing
+    strategy:
+      matrix:
+        name: [backend, web, pgbouncer, postgres, deploy]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infrastructure/docker/${{ matrix.name }}.Dockerfile
+          load: true
+          tags: scan:${{ matrix.name }}
+      - name: Vulnerability scan
+        if: matrix.name != 'deploy' # Holds no program
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan:${{ matrix.name }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        id: name
+        env: { REPO: "${{ github.repository }}", NAME: "${{ matrix.name }}" }
+        run: echo "ref=ghcr.io/${REPO,,}/${NAME}" >>"$GITHUB_OUTPUT"
+      - name: Publish
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infrastructure/docker/${{ matrix.name }}.Dockerfile
+          push: true
+          provenance: true
+          tags: ${{ steps.name.outputs.ref }}:${{ github.sha }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign by digest
+        env: { IMAGE: "${{ steps.name.outputs.ref }}@${{ steps.push.outputs.digest }}" }
+        run: cosign sign --yes "$IMAGE"
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.name.outputs.ref }}@${{ steps.push.outputs.digest }}
+          artifact-name: sbom-${{ matrix.name }}.spdx.json
+      - name: Write down the digest
+        env: { IMAGE: "${{ steps.name.outputs.ref }}@${{ steps.push.outputs.digest }}", NAME: "${{ matrix.name }}" }
+        run: echo "${NAME^^}_IMAGE=$IMAGE" >"part-$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "part-${{ matrix.name }}", path: "part-*", retention-days: 1 }
+
+  release:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "part-*", merge-multiple: true }
+      - run: |
+          { echo "RELEASE=$GITHUB_SHA"; cat part-*; } >release.txt
+          test "$(wc -l <release.txt)" = 6
+          cat release.txt >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: release, path: release.txt, retention-days: 90 }

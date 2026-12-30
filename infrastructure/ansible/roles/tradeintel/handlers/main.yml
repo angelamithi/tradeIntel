@@ -1,0 +1,3 @@
+- name: Say that settings changed
+  ansible.builtin.debug:
+    msg: Settings changed. They count after the next release, or after `docker compose up` in the folder of the current one.

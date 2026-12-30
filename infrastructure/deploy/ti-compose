@@ -1,0 +1,7 @@
+#!/bin/bash
+# docker compose for the release that runs here, with its settings. For people with sudo: sudo ti-compose ps
+set -euo pipefail
+at="$(readlink -f /var/lib/tradeintel/current)"
+export TI_HOME=/var/lib/tradeintel TI_CONF=/etc/tradeintel
+exec docker compose --project-name tradeintel --project-directory "$at" --env-file "$TI_CONF/tradeintel.env" --env-file "$at/images.env" \
+  -f "$at/compose.yaml" -f "$at/compose.server.yaml" "$@"
