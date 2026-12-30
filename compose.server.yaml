@@ -25,9 +25,11 @@ services:
     env_file: [{ path: "${TI_CONF:-/etc/tradeintel}/backup.env", required: false }]
   backup:
     image: ${POSTGRES_IMAGE}
+    build: !reset null
     env_file: [{ path: "${TI_CONF:-/etc/tradeintel}/backup.env", required: false }]
   restore:
     image: ${POSTGRES_IMAGE}
+    build: !reset null
     env_file: [{ path: "${TI_CONF:-/etc/tradeintel}/backup.env", required: false }]
   pgbouncer: { image: "${PGBOUNCER_IMAGE:?set by ti-release}", build: !reset null }
   migrate:

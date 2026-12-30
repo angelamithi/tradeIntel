@@ -129,6 +129,7 @@ services:
   backup:
     <<: *hardened
     image: ${POSTGRES_IMAGE:-tradeintel-postgres:dev}
+    build: { context: ., dockerfile: infrastructure/docker/postgres.Dockerfile }
     user: postgres
     networks: [data]
     entrypoint: ["ti-backup", "loop"]
@@ -147,6 +148,7 @@ services:
     <<: *hardened
     profiles: [restore]
     image: ${POSTGRES_IMAGE:-tradeintel-postgres:dev}
+    build: { context: ., dockerfile: infrastructure/docker/postgres.Dockerfile }
     restart: "no"
     user: postgres
     networks: [data]

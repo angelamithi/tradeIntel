@@ -1,0 +1,19 @@
+# For a machine where another project's web server, for example a shared Caddy, already has ports 80 and 443.
+# Used through .env: COMPOSE_FILE=compose.yaml:compose.shared-proxy.yaml (docs/runbooks/shared-server.md).
+services:
+  api: { networks: { edge: { aliases: [tradeintel-api] } } }
+
+  # On the shared network each service is known by its name, and several projects have a "web" and an "api". So this one
+  # joins under a name that nobody else has, and asks for the API by a name that exists only here.
+  tradeintel-web:
+    extends: { file: compose.yaml, service: web }
+    ports: !reset []
+    networks: { edge: {}, shared: {} }
+    environment:
+      API_UPSTREAM: tradeintel-api:8000
+      WEB_TRUSTED_PROXY: ${WEB_TRUSTED_PROXY:?the address range of the shared network}
+
+  web: { profiles: [not-used] }
+
+networks:
+  shared: { external: true, name: "${SHARED_NETWORK:?the network of the shared web server}" }

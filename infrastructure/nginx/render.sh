@@ -13,6 +13,11 @@ vars='${WEB_RATE_PER_ADDRESS} ${NGINX_INCLUDE_DIR} ${WEB_ROOT} ${WEB_PORT} ${WEB
 mkdir -p "$out/include"
 envsubst "$vars" <"$src/$mode.conf" >"$out/default.conf"
 for f in locations.conf security-headers.conf; do envsubst "$vars" <"$src/$f" >"$out/include/$f"; done
+# Behind another web server everybody would share its address, and with it one limit. It has to send the real one.
+: >"$out/include/proxy.conf"
+if [ -n "${WEB_TRUSTED_PROXY:-}" ]; then
+  printf 'set_real_ip_from %s;\nreal_ip_header X-Forwarded-For;\n' "$WEB_TRUSTED_PROXY" >"$out/include/proxy.conf"
+fi
 if [ "$mode" = tls ]; then
   echo 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' >>"$out/include/security-headers.conf"
 fi
